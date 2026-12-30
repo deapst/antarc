@@ -140,6 +140,57 @@ static class Tests
                 web.Stop();
             }
 
+            // updates of Antarc itself
+            using (var web = new System.Net.HttpListener())
+            {
+                var (tag, name, digest, file) = ("", "AntarcSetup.exe", "", new byte[300_000]);
+                var sent = 0;
+                new Random(1).NextBytes(file);
+                web.Prefixes.Add("http://127.0.0.1:8798/");
+                web.Start();
+                _ = Task.Run(async () =>
+                {
+                    while (web.IsListening)
+                    {
+                        var c = await web.GetContextAsync();
+                        var isFile = c.Request.Url!.AbsolutePath == "/setup";
+                        if (isFile) sent++;
+                        var answer = isFile ? file : System.Text.Encoding.UTF8.GetBytes($$"""{"tag_name":"{{tag}}","assets":[{"name":"notes.txt"},{"name":"{{name}}","digest":{{digest}},"browser_download_url":"http://127.0.0.1:8798/setup"}]}""");
+                        c.Response.ContentLength64 = answer.Length;
+                        c.Response.OutputStream.Write(answer);
+                        c.Response.Close();
+                    }
+                });
+                var print = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)).ToLowerInvariant();
+                string Ask(string t, string n, string d)
+                {
+                    (tag, name, digest) = (t, n, d);
+                    try { return Updater.AskAsync("http://127.0.0.1:8798/latest").Result.Version.ToString(); }
+                    catch (AggregateException e) when (e.InnerException is InvalidDataException) { return "refused"; }
+                }
+                string Fetch(string d)
+                {
+                    try { Updater.FetchAsync(new(new(9, 0, 0), "http://127.0.0.1:8798/setup", d), new Progress<int>()).Wait(); return File.Exists(Updater.File) ? "saved" : "missing"; }
+                    catch (AggregateException e) when (e.InnerException is InvalidDataException) { return File.Exists(Updater.File) ? "refused but saved" : "refused"; }
+                }
+                Eq(Updater.Current >= new Version(1, 1, 0) && Updater.Current.Revision == -1, true, "Antarc knows its version");
+                Eq(Ask("v9.0.0", "AntarcSetup.exe", $"\"sha256:{print}\""), "9.0.0", "release read");
+                Eq(Ask("v9.1", "AntarcSetup.exe", $"\"sha256:{print}\""), "9.1.0", "short version read");
+                Eq(Ask("v9.0.0", "Other.exe", $"\"sha256:{print}\""), "refused", "a release without the installer refused");
+                Eq(Ask("v9.0.0", "AntarcSetup.exe", "null"), "refused", "a release without a fingerprint refused");
+                Eq(Ask("newest", "AntarcSetup.exe", $"\"sha256:{print}\""), "refused", "an unreadable version refused");
+                Eq(Fetch("00"), "refused", "wrong fingerprint refused");
+                Eq(Directory.GetFiles(Path.GetDirectoryName(Updater.File)!).Length, 0, "a refused download is deleted");
+                Eq(Fetch(print), "saved", "installer downloaded");
+                sent = 0;
+                Eq(Fetch(print) + sent, "saved0", "not downloaded twice");
+                File.WriteAllText(Updater.File, "damaged");
+                Eq(Fetch(print) + sent, "saved1", "a damaged copy is replaced");
+                Eq(Updater.CanInstall, false, "a copy that isn't installed doesn't update itself");
+                Directory.Delete(Path.GetDirectoryName(Updater.File)!, true);
+                web.Stop();
+            }
+
             // files from before the choice of themes was removed
             const string old = """{"newTab":["Ctrl+Y"], "bookmark":["Ctrl+D"], "bookmarks":["Ctrl+B"], "nextTheme":["Alt+T"], "find":[]}""";
             Eq(Shortcuts.Apply(old).Count, 0, "retired commands aren't reported");
@@ -298,6 +349,17 @@ static class Tests
             Session.Save([Win(2, "chrome-extension://x/y.html", "https://a.cz/", "file:///C:/a.html", "javascript:alert(1)"), Win(0, "about:blank")], true, true);
             Eq(Next(true), "https://a.cz/ file:///C:/a.html @1", "only pages that can be opened again");
             Session.Take();
+            Session.Save([Win(9, "https://a.cz/")], true, true);
+            Session.Load(false);
+            Eq(Show(Session.TakeForStart(true)) == "", true, "closed normally: nothing to open");
+            Session.Updating = true;
+            Session.Save([a, b], true, false);
+            Session.Load(false);
+            Eq(Session.Updating + "/" + Session.WaitingTabs, "False/0", "update: opened, not offered");
+            Eq(Session.TakeForStart(false).Count + "/" + Session.TakeForStart(false).Count, "2/0", "update: every window comes back once, even with the switch off");
+            Session.Save([a], true, false);
+            Session.Load(false);
+            Eq(Session.TakeForStart(false).Count, 0, "only once after an update");
             Session.Save([Win(9, "https://a.cz/")], true, true);
             Eq(Next(true), "https://a.cz/ @0", "a wrong position is corrected");
             File.WriteAllText(tabsFile, """{"windows":[null,{"tabs":null},{"tabs":[null,{"url":null},{"url":"https://a.cz/"}],"active":-4}],"earlier":null}""");

@@ -140,7 +140,10 @@
 
           <Border x:Name="AddressRing" Grid.Column="1" Height="32" CornerRadius="{DynamicResource Round}" BorderThickness="2" BorderBrush="{DynamicResource Accent}" IsHitTestVisible="False" Visibility="Collapsed"/>
 
-          <Button x:Name="MenuButton" Grid.Column="2" Style="{StaticResource IconButton}" FontSize="14" Width="34" Height="32" Content="&#xE700;" Margin="6,0" Click="Menu_Click" ToolTip="Menu" AutomationProperties.Name="Menu"/>
+          <StackPanel Grid.Column="2" Orientation="Horizontal">
+            <Button x:Name="UpdateButton" Style="{StaticResource TextButton}" Height="32" Margin="6,0,0,0" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True" Click="Update_Click"/>
+            <Button x:Name="MenuButton" Style="{StaticResource IconButton}" FontSize="14" Width="34" Height="32" Content="&#xE700;" Margin="6,0" Click="Menu_Click" ToolTip="Menu" AutomationProperties.Name="Menu"/>
+          </StackPanel>
         </Grid>
       </Border>
     </Grid>
@@ -240,6 +243,10 @@
             <Button Style="{StaticResource TextButton}" Content="Edit shortcuts" Margin="0,0,8,8" Click="Command_Click" Tag="editShortcuts"/>
             <Button Style="{StaticResource TextButton}" Content="Clear browsing data" Margin="0,0,8,8" Click="Command_Click" Tag="clearData"/>
           </WrapPanel>
+
+          <TextBlock Text="Updates" FontSize="16" FontWeight="SemiBold" Margin="0,20,0,8"/>
+          <Button x:Name="UpdateCheck" Style="{StaticResource TextButton}" HorizontalAlignment="Left" Click="Update_Click"/>
+          <TextBlock x:Name="UpdateNote" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
         </StackPanel>
       </ScrollViewer>
     </Grid>

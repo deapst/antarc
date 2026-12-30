@@ -55,7 +55,10 @@ public partial class App : Application
         var problems = Shortcuts.Load();
         Library = library.GetAwaiter().GetResult();
 
+        Updater.Changed += () => { foreach (var w in Windows.OfType<BrowserWindow>()) w.ShowUpdate(); };
+        Updater.Start();
         Open(StartArgs);
+        if (StartArgs.Contains("--updated")) Dispatcher.BeginInvoke(() => (MainWindow as BrowserWindow)?.Toast($"Updated to Antarc {Updater.Current}"), DispatcherPriority.ApplicationIdle);
         if (problems.Count > 0) (MainWindow as BrowserWindow)?.Toast(problems[0]);
 
         SystemEvents.UserPreferenceChanged += (_, x) => { if (x.Category == UserPreferenceCategory.General) Dispatcher.BeginInvoke(ApplyTheme); };
@@ -100,7 +103,7 @@ public partial class App : Application
     /// <summary>A normal window that isn't shown yet. The first one brings back last time's tabs if Settings says so.</summary>
     public static BrowserWindow NewWindow(List<string> urls)
     {
-        var saved = Settings.Current.ReopenTabs && NormalWindows.Count == 0 ? Session.Take() : [];
+        var saved = NormalWindows.Count == 0 ? Session.TakeForStart(Settings.Current.ReopenTabs) : [];
         foreach (var w in saved.SkipLast(1)) new BrowserWindow(false, [], w).Show();
         return new BrowserWindow(false, urls, saved.LastOrDefault());
     }
@@ -127,6 +130,25 @@ public partial class App : Application
         quitting = NormalWindows.Select(w => w.Snapshot()).ToList();
         foreach (var w in Current.Windows.OfType<BrowserWindow>().ToList()) w.Close();
         quitting = null; // a window may have stayed open to finish a download
+    }
+
+    /// <summary>Closes Antarc and hands over to the installer, which opens it again. False if it couldn't start.</summary>
+    public static bool QuitToUpdate()
+    {
+        System.Diagnostics.Process setup;
+        // It waits for Antarc to close. Started first, so Antarc stays open if Windows blocks it.
+        try { setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.File, "/update") { UseShellExecute = false })!; }
+        catch (System.ComponentModel.Win32Exception e) { Log("The update didn't start: " + e.Message); return false; }
+        using (setup)
+        {
+            Session.Updating = true;
+            Quit();
+            if (!Current.Windows.OfType<BrowserWindow>().Any()) return true;
+            setup.Kill(); // you kept a window open to finish a download
+            Session.Updating = false;
+            TabsChanged();
+            return true;
+        }
     }
 
     /// <summary>The tabs waiting to be reopened were taken or turned down.</summary>

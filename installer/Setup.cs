@@ -17,7 +17,6 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Antarc Setup")]
 [assembly: AssemblyProduct("Antarc")]
-[assembly: AssemblyVersion("1.0.0.0")]
 
 static class Setup
 {
@@ -38,6 +37,9 @@ static class Setup
     static readonly string OldDesktopLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Sliver.lnk");
     const string OldAppsKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sliver";
     public static bool HasOld { get { return Listed(OldTarget).Length > 0; } }
+
+    // The version is compiled in by build.ps1, from src\Antarc.csproj.
+    static readonly string Version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 
     static string Exe { get { return Path.Combine(Target, "Antarc.exe"); } }
 
@@ -68,8 +70,11 @@ static class Setup
                 }
                 catch (Exception e) { File.WriteAllText(Path.Combine(Path.GetTempPath(), "antarc-setup-error.txt"), e.ToString()); return 1; }
             }
+            // Antarc starts its own update and closes. If it is still open after a minute, the window asks for that.
+            var update = installing && args.Contains("/update");
+            for (var i = 0; update && i < 240 && Running() != null; i++) Thread.Sleep(250);
             Application.EnableVisualStyles();
-            Application.Run(new Window(payload));
+            Application.Run(new Window(payload, update));
             return 0;
         }
     }
@@ -86,7 +91,7 @@ static class Setup
         return null;
     }
 
-    public static void Open() { Process.Start(new ProcessStartInfo(Exe) { UseShellExecute = false, WorkingDirectory = Target }); }
+    public static void Open(string arguments) { Process.Start(new ProcessStartInfo(Exe, arguments) { UseShellExecute = false, WorkingDirectory = Target }); }
 
     public static bool HasEngine()
     {
@@ -124,7 +129,10 @@ static class Setup
                 var name = entry.FullName.Replace('/', '\\');
                 var to = Path.Combine(Target, name);
                 Directory.CreateDirectory(Path.GetDirectoryName(to));
-                entry.ExtractToFile(to, true);
+                // A file can stay locked for a moment after the browser closes.
+                for (var tries = 0; ; tries++)
+                    try { entry.ExtractToFile(to, true); break; }
+                    catch (Exception e) { if (tries == 20 || !(e is IOException || e is UnauthorizedAccessException)) throw; Thread.Sleep(150); }
                 files.Add(name);
                 done += entry.Length;
                 report((int)(done * 100 / total), "Copying files...");
@@ -145,7 +153,7 @@ static class Setup
         {
             var uninstall = "\"" + Path.Combine(Target, "Uninstall.exe") + "\"";
             key.SetValue("DisplayName", "Antarc");
-            key.SetValue("DisplayVersion", "1.0.0");
+            key.SetValue("DisplayVersion", Version);
             key.SetValue("DisplayIcon", Exe);
             key.SetValue("InstallLocation", Target);
             key.SetValue("UninstallString", uninstall);
@@ -273,16 +281,17 @@ class Problem : Exception { public Problem(string text) : base(text) { } }
 class Window : Form
 {
     readonly Stream payload;
-    readonly bool installing;
+    readonly bool installing, updating;
     readonly Label title = new Label(), text = new Label();
     readonly CheckBox first = new CheckBox(), second = new CheckBox();
     readonly ProgressBar bar = new ProgressBar();
     readonly Button go = new Button(), cancel = new Button();
     bool busy, done;
 
-    public Window(Stream payload)
+    public Window(Stream payload, bool update)
     {
         this.payload = payload;
+        updating = update;
         installing = payload != null;
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96, 96);
@@ -322,6 +331,15 @@ class Window : Form
             first.Checked = true;
             second.Text = "Add a &desktop shortcut";
             go.Text = "&Install";
+            if (updating)
+            {
+                title.Text = "Updating Antarc";
+                text.Text = "Antarc opens again when it's done.";
+                go.Text = "&Update";
+                first.Checked = false; // what was chosen when installing stays as it is
+                first.Visible = second.Visible = false;
+                Shown += Go;
+            }
         }
         else
         {
@@ -336,7 +354,7 @@ class Window : Form
 
     void Go(object sender, EventArgs e)
     {
-        if (done) { Setup.Open(); Close(); return; }
+        if (done) { Setup.Open(""); Close(); return; }
         for (string open; (open = Setup.Running()) != null;)
             if (MessageBox.Show(this, open + " is open. Close its windows, then choose Retry.", Text, MessageBoxButtons.RetryCancel, MessageBoxIcon.Information) != DialogResult.Retry) return;
 
@@ -345,7 +363,7 @@ class Window : Form
         first.Visible = second.Visible = false;
         bar.Visible = true;
         bar.Style = installing ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
-        text.Text = installing ? "Installing..." : "Uninstalling...";
+        text.Text = updating ? "Updating..." : installing ? "Installing..." : "Uninstalling...";
         bool a = first.Checked, b = second.Checked;
         var work = new BackgroundWorker { WorkerReportsProgress = true };
         work.DoWork += delegate
@@ -367,12 +385,13 @@ class Window : Form
         go.Enabled = cancel.Enabled = true;
         if (error != null)
         {
-            title.Text = installing ? "Antarc wasn't installed" : "Antarc wasn't fully removed";
+            title.Text = updating ? "Antarc wasn't updated" : installing ? "Antarc wasn't installed" : "Antarc wasn't fully removed";
             text.Text = error.Message;
             text.Height = 120;
             go.Text = "&Try again";
             return;
         }
+        if (updating) { Setup.Open("--updated"); Close(); return; }
         cancel.Text = "Close";
         if (installing)
         {

@@ -30,12 +30,15 @@ try {
     try { [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('LICENSE.txt'), "$licences\uBlock Origin Lite.txt") } finally { $zip.Dispose() }
     Set-Content "$licences\uBlock Origin Lite source.txt" "Antarc includes an unmodified copy of $($ublock.Name) by Raymond Hill, under the GNU General Public License v3.`r`nSource code: https://github.com/uBlockOrigin/uBOL-home and https://github.com/gorhill/uBlock" -Encoding utf8
 
-    & $csc @common "/out:$app\Uninstall.exe" "$PSScriptRoot\Setup.cs" "$root\src\DefaultBrowser.cs"
+    $version = ([xml](Get-Content "$root\src\Antarc.csproj")).SelectSingleNode('//Version').InnerText
+    Set-Content "$work\Version.cs" "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]"
+
+    & $csc @common "/out:$app\Uninstall.exe" "$work\Version.cs" "$PSScriptRoot\Setup.cs" "$root\src\DefaultBrowser.cs"
     if ($LASTEXITCODE) { throw 'The uninstaller did not build.' }
 
     [IO.Compression.ZipFile]::CreateFromDirectory($app, "$work\app.zip", 'Optimal', $false)
-    & $csc @common "/res:$work\app.zip,app.zip" "/out:$root\AntarcSetup.exe" "$PSScriptRoot\Setup.cs" "$root\src\DefaultBrowser.cs"
+    & $csc @common "/res:$work\app.zip,app.zip" "/out:$root\AntarcSetup.exe" "$work\Version.cs" "$PSScriptRoot\Setup.cs" "$root\src\DefaultBrowser.cs"
     if ($LASTEXITCODE) { throw 'The installer did not build.' }
     $size = (Get-ChildItem $app -Recurse -File | Measure-Object Length -Sum).Sum
-    "AntarcSetup.exe: $([math]::Round((Get-Item "$root\AntarcSetup.exe").Length / 1MB)) MB, installs $([math]::Round($size / 1MB)) MB, .NET $net"
+    "AntarcSetup.exe $version`: $([math]::Round((Get-Item "$root\AntarcSetup.exe").Length / 1MB)) MB, installs $([math]::Round($size / 1MB)) MB, .NET $net"
 } finally { if (Test-Path $work) { Remove-Item $work -Recurse -Force } }

@@ -65,6 +65,9 @@ public sealed class Settings
     public bool AdBlock { get; set; } = true;
     /// <summary>When Antarc last looked for a new version of uBlock.</summary>
     public DateTime UblockChecked { get; set; }
+    /// <summary>When Antarc last looked for a new version of itself, and the newer version it found.</summary>
+    public DateTime UpdateChecked { get; set; }
+    public string? UpdateFound { get; set; }
     /// <summary>The version of uBlock whose lists the engine has read, and the folder it read them from.</summary>
     public string? UblockLoaded { get; set; }
     public bool BlockPopups { get; set; } = true;

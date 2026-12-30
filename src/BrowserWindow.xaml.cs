@@ -86,6 +86,7 @@ public partial class BrowserWindow : Window
             });
         };
 
+        ShowUpdate();
         if (!IsPrivate) tabs.CollectionChanged += (_, _) => App.TabsChanged();
         if (saved != null) AddSaved(saved, urls.Count == 0);
         else if (urls.Count == 0) NewTab();
@@ -147,6 +148,50 @@ public partial class BrowserWindow : Window
     }
 
     public void ShowBookmark() => UpdateBar();
+
+    // ---- Updates of Antarc itself ----
+
+    public void ShowUpdate()
+    {
+        var step = Updater.Step;
+        UpdateButton.Visibility = step == UpdateStep.None ? Visibility.Collapsed : Visibility.Visible;
+        UpdateButton.Content = step switch { UpdateStep.Available => "Update available", UpdateStep.Downloading => $"Downloading {Updater.Percent}%", _ => "Restart to update" };
+        UpdateButton.ToolTip = step switch
+        {
+            UpdateStep.Available => Updater.CanInstall ? $"Download Antarc {Updater.Found}" : $"Get Antarc {Updater.Found}",
+            UpdateStep.Ready => "Closes Antarc, updates it and opens your tabs again",
+            _ => null
+        };
+        UpdateCheck.Content = step switch { UpdateStep.None => "Check for updates", UpdateStep.Available => "Download update", UpdateStep.Downloading => "Downloading...", _ => "Restart to update" };
+        UpdateCheck.IsEnabled = step != UpdateStep.Downloading;
+        UpdateNote.Text = step switch
+        {
+            UpdateStep.None => $"You have Antarc {Updater.Current}. Antarc looks for a new version every day.",
+            UpdateStep.Available => $"Antarc {Updater.Found} is available. You have {Updater.Current}.",
+            UpdateStep.Downloading => $"Downloading Antarc {Updater.Found}: {Updater.Percent}%",
+            _ => $"Antarc {Updater.Found} is ready. Antarc closes, updates and opens your tabs again."
+        };
+    }
+
+    async void Update_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (Updater.Step == UpdateStep.None) { Toast(await Updater.CheckAsync() ? $"Antarc {Updater.Found} is available" : "You have the newest version"); return; }
+            if (Updater.Step == UpdateStep.Downloading) return;
+            if (!Updater.CanInstall) { CloseCover(); NewTab(Updater.Page); return; }
+            if (Updater.Step == UpdateStep.Available) { await Updater.DownloadAsync(); return; }
+        }
+        catch (Exception x) when (Updater.IsOffline(x)) { Toast("Couldn't reach GitHub. Check your internet connection and try again."); return; }
+        catch (Exception x) when (x is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException) { App.Log("The update failed: " + x.Message); Toast("The update couldn't be downloaded. Try again later."); return; }
+
+        if (!Updater.StillGood()) { Toast("The download was damaged. Download it again."); return; }
+        if (Application.Current.Windows.OfType<BrowserWindow>().Any(w => w.IsPrivate) && !Confirm("Updating closes your private windows, and they won't open again. Update now?")) return;
+        if (App.QuitToUpdate()) return;
+        Toast("Windows blocked the update. Get it from this page instead.");
+        CloseCover();
+        NewTab(Updater.Page);
+    }
 
     void ApplySettings()
     {
@@ -1174,6 +1219,7 @@ public partial class BrowserWindow : Window
             : "Adds a star to the address bar, a list in the menu, and suggestions as you type.";
         PasswordSwitch.IsChecked = Settings.Current.SavePasswords;
         FillDefault();
+        ShowUpdate();
         fillingPrefs = false;
         FilterNote.Text = $"uBlock Origin Lite {Ublock.Installed}. "
             + (Ublock.Next is { } next ? $"Version {next} starts the next time you open Antarc." : "Antarc looks for a new version every day.")

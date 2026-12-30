@@ -11,6 +11,8 @@ public sealed class SavedSession
 {
     /// <summary>You closed Antarc yourself. False after a crash, a power cut or a Windows restart.</summary>
     public bool Closed { get; set; }
+    /// <summary>Antarc closed to update itself, so these windows open again whatever Settings says.</summary>
+    public bool Updating { get; set; }
     public List<SavedWindow> Windows { get; set; } = [];
     /// <summary>Tabs from the time before that were offered but not reopened yet.</summary>
     public List<SavedWindow> Earlier { get; set; } = [];
@@ -29,13 +31,26 @@ public static class Session
     public static int WaitingTabs => Waiting.Sum(w => w.Tabs.Count);
     /// <summary>The offer to reopen them has been on screen, so closing Antarc means "no thanks".</summary>
     public static bool Seen { get; set; }
+    /// <summary>Set while Antarc closes to update itself.</summary>
+    public static bool Updating { get; set; }
     static bool frozen;
+    static List<SavedWindow> updated = [];
 
     public static void Load(bool reopen)
     {
-        (frozen, Seen) = (false, false);
+        (frozen, Seen, Updating) = (false, false, false);
         var last = Store.Read<SavedSession>(Name);
-        Waiting = last.Closed && !reopen ? [] : Clean((last.Windows ?? []).Concat(last.Earlier ?? []));
+        updated = last.Updating ? Clean(last.Windows ?? []) : [];
+        if (last.Updating) Waiting = Clean(last.Earlier ?? []);
+        else Waiting = last.Closed && !reopen ? [] : Clean((last.Windows ?? []).Concat(last.Earlier ?? []));
+    }
+
+    /// <summary>The windows to open at the start: the ones from before an update, or last time's if Settings says so.</summary>
+    public static List<SavedWindow> TakeForStart(bool reopen)
+    {
+        var windows = updated;
+        updated = [];
+        return windows.Count > 0 ? windows : reopen ? Take() : [];
     }
 
     /// <summary>Hands over the waiting windows, once.</summary>
@@ -49,7 +64,7 @@ public static class Session
     public static void Save(IEnumerable<SavedWindow> windows, bool closed, bool reopen)
     {
         if (frozen) return;
-        var now = new SavedSession { Closed = closed && reopen, Windows = closed && !reopen ? [] : Clean(windows), Earlier = closed && Seen ? [] : Waiting };
+        var now = new SavedSession { Closed = closed && reopen, Updating = Updating, Windows = closed && !reopen && !Updating ? [] : Clean(windows), Earlier = closed && Seen ? [] : Waiting };
         try
         {
             if (now.Windows.Count + now.Earlier.Count > 0) Store.Write(Name, now);
