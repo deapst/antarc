@@ -57,3 +57,7 @@ Antarc has one look: see-through glass that shows whatever is behind the window,
     powershell -ExecutionPolicy Bypass -File installer\build.ps1
 
 The last one makes a new `AntarcSetup.exe`. Running it on a PC that already has Antarc updates it.
+
+## Licence
+
+Antarc is under the [MIT licence](LICENSE). The copy of uBlock Origin Lite in `src/ublock` is not part of that: it is by Raymond Hill, unmodified, under the GPL v3. The installer also contains Microsoft's .NET and WebView2 files, under their own licences.
