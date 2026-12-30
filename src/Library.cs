@@ -23,16 +23,18 @@ public sealed class Library
     const int MaxVisits = 20000;
     readonly Dictionary<string, Visit> visits;
     readonly List<Bookmark> bookmarks;
-    readonly object gate = new();
+    readonly object gate = new(), writing = new();
+    int waiting;
     readonly Timer timer;
     bool visitsDirty, bookmarksDirty;
 
     public Library()
     {
         visits = [];
-        foreach (var v in Store.Read<List<Visit>>("history.json")) visits[v.Url] = v;
-        bookmarks = Store.Read<List<Bookmark>>("bookmarks.json");
-        timer = new Timer(_ => Flush());
+        foreach (var v in Store.Read<List<Visit?>>("history.json")) if (v?.Url != null) { v.Title ??= ""; visits[v.Url] = v; }
+        bookmarks = Store.Read<List<Bookmark?>>("bookmarks.json").OfType<Bookmark>().Where(b => b.Url != null).ToList();
+        foreach (var b in bookmarks) b.Title ??= "";
+        timer = new Timer(_ => { waiting = 0; Flush(); });
     }
 
     static bool Recordable(string url) => url.StartsWith("http://") || url.StartsWith("https://") || url.StartsWith("file:");
@@ -62,6 +64,14 @@ public sealed class Library
             visitsDirty = true;
         }
         SaveSoon();
+    }
+
+    /// <summary>This site has opened over https before.</summary>
+    public bool KnowsHttps(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
+        var start = $"https://{u.Authority}/";
+        lock (gate) return visits.Keys.Any(k => k.StartsWith(start, StringComparison.OrdinalIgnoreCase));
     }
 
     public void RemoveVisit(string url) { lock (gate) visitsDirty |= visits.Remove(url); SaveSoon(); }
@@ -150,9 +160,12 @@ public sealed class Library
         return true;
     }
 
-    void SaveSoon() => timer.Change(2000, Timeout.Infinite);
+    // A save that is already on its way isn't put off, or a page that keeps changing its title would stop all saving.
+    void SaveSoon() { if (Interlocked.Exchange(ref waiting, 1) == 0) timer.Change(2000, Timeout.Infinite); }
 
-    public void Flush()
+    public void Flush() { lock (writing) FlushNow(); } // one at a time, so an older copy can't land on top of a newer one
+
+    void FlushNow()
     {
         List<Visit>? v = null;
         List<Bookmark>? b = null;

@@ -34,6 +34,8 @@ static class Tests
         Eq(Address.Up("https://a.com/b/"), "https://a.com/", "up from folder");
         Eq(Address.Up("https://a.com/"), null, "up from top");
         Eq(Address.Pretty("http://www.a.com/x"), ("Not secure  ", "a.com", "/x"), "http warning");
+        Eq(Address.Pretty("https://a.com/", true).Item1, "Not secure  ", "a wrong certificate keeps its warning");
+        Address.Resolve("host:\u0663\u0663"); // digits from another script used to throw
         Eq(Address.Pretty("https://user@evil.com/"), ("", "evil.com", ""), "user name hidden, real host shown");
 
         Store.Dir = Path.Combine(Path.GetTempPath(), "antarc-test-" + Guid.NewGuid().ToString("N"));
@@ -288,6 +290,37 @@ static class Tests
                 File.WriteAllText(Path.Combine(was, "settings.json"), "{}");
                 Eq(OldName.Waiting(now), null, "never over Antarc's own data");
             }
+
+            // pop-ups that close themselves: the engine control must still have the handler that Antarc takes off
+            Eq(Tab.CloseHandlers?.FieldType, typeof(EventHandler<object>), "the control's own close handler can be found");
+
+            // odd files don't stop Antarc from starting
+            Store.WriteText("history.json", "[null, {\"Url\": null}, {\"Url\": \"https://odd.example/\", \"Title\": null}]");
+            Store.WriteText("bookmarks.json", "[null, {\"Url\": null}, {\"Url\": \"https://odd.example/\", \"Title\": null}]");
+            var odd = new Library();
+            Eq(odd.FindHistory("odd", 9).Count, 1, "empty history entries skipped");
+            Eq(odd.Suggest("odd", 5).Count > 0, true, "suggestions survive a missing title");
+            Eq(odd.IsBookmarked("https://odd.example/"), true, "empty bookmarks skipped");
+            Eq(odd.KnowsHttps("https://odd.example/other"), true, "site known over https");
+            Eq(odd.KnowsHttps("https://new.example/"), false, "site not known over https");
+            Eq(Shortcuts.Apply("{\"back\": [null]}").Count, 1, "an empty shortcut is reported");
+            Shortcuts.Apply(null);
+
+            // a file another program holds open is never overwritten
+            Store.WriteText("held.json", "[\"keep\"]");
+            using (new FileStream(Store.PathOf("held.json"), FileMode.Open, FileAccess.Read, FileShare.None)) Eq(Store.Read<List<string>>("held.json").Count, 0, "held file reads as empty");
+            var refused = false;
+            try { Store.Write("held.json", new List<string>()); } catch (IOException) { refused = true; }
+            Eq(refused, true, "held file is not overwritten");
+            Eq(File.ReadAllText(Store.PathOf("held.json")).Contains("keep"), true, "held file is intact");
+
+            // a title that keeps changing doesn't put off saving
+            var busy = new Library();
+            busy.AddVisit("https://busy.example/", "0");
+            for (var i = 1; i < 14; i++) { Thread.Sleep(250); busy.SetTitle("https://busy.example/", $"{i}"); }
+            Eq(File.ReadAllText(Store.PathOf("history.json")).Contains("busy.example"), true, "history saved while a title keeps changing");
+            busy.Flush();
+            foreach (var f in new[] { "history.json", "bookmarks.json", "held.json" }) File.Delete(Store.PathOf(f));
 
             // library
             var lib = new Library();

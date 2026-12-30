@@ -16,9 +16,10 @@ public readonly record struct Chord(ModifierKeys Modifiers, Key Key)
         ["NumPlus"] = Key.Add, ["NumMinus"] = Key.Subtract, [","] = Key.OemComma, ["."] = Key.OemPeriod, ["Enter"] = Key.Enter
     };
 
-    public static bool TryParse(string text, out Chord chord)
+    public static bool TryParse(string? text, out Chord chord)
     {
         chord = default;
+        if (text == null) return false;
         var mods = ModifierKeys.None;
         var parts = text.Split('+', StringSplitOptions.TrimEntries);
         foreach (var p in parts[..^1])

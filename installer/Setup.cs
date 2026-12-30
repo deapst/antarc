@@ -118,7 +118,12 @@ static class Setup
 
         var before = Listed(Target);
         var files = new List<string>();
-        Directory.CreateDirectory(Target);
+        // Everything is unpacked next to the old version first, so a full disk or a broken download can't leave half of each.
+        var fresh = Target + ".new";
+        if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+        try
+        {
+        Directory.CreateDirectory(fresh);
         using (var zip = new ZipArchive(payload, ZipArchiveMode.Read))
         {
             var total = Math.Max(1, zip.Entries.Sum(e => e.Length));
@@ -127,17 +132,25 @@ static class Setup
             {
                 if (entry.Name.Length == 0) continue;
                 var name = entry.FullName.Replace('/', '\\');
-                var to = Path.Combine(Target, name);
+                var to = Path.Combine(fresh, name);
                 Directory.CreateDirectory(Path.GetDirectoryName(to));
-                // A file can stay locked for a moment after the browser closes.
-                for (var tries = 0; ; tries++)
-                    try { entry.ExtractToFile(to, true); break; }
-                    catch (Exception e) { if (tries == 20 || !(e is IOException || e is UnauthorizedAccessException)) throw; Thread.Sleep(150); }
+                entry.ExtractToFile(to, true);
                 files.Add(name);
                 done += entry.Length;
                 report((int)(done * 100 / total), "Copying files...");
             }
         }
+        foreach (var name in files)
+        {
+            var to = Path.Combine(Target, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            // A file can stay locked for a moment after the browser closes.
+            for (var tries = 0; ; tries++)
+                try { File.Delete(to); File.Move(Path.Combine(fresh, name), to); break; }
+                catch (Exception e) { if (tries == 20 || !(e is IOException || e is UnauthorizedAccessException)) throw; Thread.Sleep(150); }
+        }
+        }
+        finally { try { if (Directory.Exists(fresh)) Directory.Delete(fresh, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
         foreach (var old in before.Except(files, StringComparer.OrdinalIgnoreCase)) Remove(Target, old);
         File.WriteAllLines(Path.Combine(Target, ListName), files.Concat(new[] { ListName }));
 
@@ -188,13 +201,16 @@ static class Setup
     {
         foreach (var name in Listed(Target)) Remove(Target, name);
         RemoveIfEmpty(Target);
-        foreach (var name in new[] { "Antarc.lnk", "Antarc private window.lnk" }) File.Delete(Path.Combine(Menu, name));
+        foreach (var name in new[] { "Antarc.lnk", "Antarc private window.lnk" }) if (Directory.Exists(Menu)) File.Delete(Path.Combine(Menu, name));
         RemoveIfEmpty(Menu);
         if (Leads(DesktopLink, Exe)) File.Delete(DesktopLink);
         SetPath(false, Target);
         Antarc.DefaultBrowser.Unregister(Exe);
         Registry.CurrentUser.DeleteSubKeyTree(AppsKey, false);
-        if (dataToo && Directory.Exists(Data)) Directory.Delete(Data, true);
+        // The web engine lets go of its files a moment after the browser closes.
+        for (var tries = 0; dataToo && Directory.Exists(Data); tries++)
+            try { Directory.Delete(Data, true); }
+            catch (Exception e) { if (tries == 40 || !(e is IOException || e is UnauthorizedAccessException)) throw; Thread.Sleep(250); }
         // Data from Sliver is still there if Antarc was never opened.
         if (dataToo && !HasOld && File.Exists(Path.Combine(OldData, "shortcuts.json"))) Directory.Delete(OldData, true);
     }

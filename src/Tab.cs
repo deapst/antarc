@@ -14,6 +14,12 @@ public sealed class Tab : INotifyPropertyChanged
 {
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
+    // Microsoft's control closes the whole window as soon as one page in it calls window.close(), as sign-in pop-ups do. Here
+    // that may only close the tab, and there is no setting for it, so the control's own handler is taken off. A test checks
+    // that the list of handlers can still be found under this name.
+    public static readonly System.Reflection.FieldInfo? CloseHandlers = typeof(CoreWebView2).GetField("privateWindowCloseRequested",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
     // Tells the browser whether the page used a shortcut itself, so Ctrl+B still makes text bold in an editor.
     const string KeyScript = """
         (() => {
@@ -82,6 +88,15 @@ public sealed class Tab : INotifyPropertyChanged
     public bool IsMuted { get => isMuted; private set => Set(ref isMuted, value, nameof(IsMuted)); }
     public bool IsCompact { get => isCompact; set => Set(ref isCompact, value, nameof(IsCompact)); }
 
+    // Sites whose certificate was wrong. Someone who goes there anyway should keep seeing that it isn't secure.
+    static readonly HashSet<string> normalBad = [], privateBad = [];
+    HashSet<string> BadCertificates => Owner.IsPrivate ? privateBad : normalBad;
+    public bool HasBadCertificate => BadCertificates.Count > 0 && Uri.TryCreate(Url, UriKind.Absolute, out var u) && BadCertificates.Contains(u.Authority);
+
+    /// <summary>A video or page in this tab fills the screen.</summary>
+    public bool IsFullscreen => !Closed && Started && Core?.ContainsFullScreenElement == true;
+    public void LeaveFullscreen() { if (IsFullscreen) _ = Core!.ExecuteScriptAsync("document.exitFullscreen()"); }
+
     /// <summary>False while the tab is still an empty new tab.</summary>
     public bool Started { get; private set; }
     /// <summary>The address to show: where you are, or where you just asked to go.</summary>
@@ -140,6 +155,8 @@ public sealed class Tab : INotifyPropertyChanged
         options.IsInPrivateModeEnabled = Owner.IsPrivate;
         await View.EnsureCoreWebView2Async(env, options);
         if (Closed || Core is not { } core) return;
+        foreach (var h in (CloseHandlers?.GetValue(core) as EventHandler<object>)?.GetInvocationList() ?? [])
+            if (h.Method.DeclaringType?.Assembly == typeof(WebView2).Assembly) core.WindowCloseRequested -= (EventHandler<object>)h;
 
         core.Settings.AreBrowserAcceleratorKeysEnabled = false; // every shortcut comes from Shortcuts
         ApplyPasswords();
@@ -169,6 +186,7 @@ public sealed class Tab : INotifyPropertyChanged
         core.ContainsFullScreenElementChanged += (_, _) => Owner.PageFullscreen(this, core.ContainsFullScreenElement);
         core.WindowCloseRequested += (_, _) => Owner.Dispatcher.BeginInvoke(() => Owner.CloseTab(this, false));
         core.NewWindowRequested += OnNewWindow;
+        core.ServerCertificateErrorDetected += (_, e) => { if (Uri.TryCreate(e.RequestUri, UriKind.Absolute, out var u)) BadCertificates.Add(u.Authority); };
         core.ProcessFailed += OnProcessFailed;
         core.DownloadStarting += (_, e) =>
         {
@@ -183,7 +201,7 @@ public sealed class Tab : INotifyPropertyChanged
         core.ContextMenuRequested += OnContextMenu;
 
         await core.AddScriptToExecuteOnDocumentCreatedAsync(KeyScript.Replace("ALT_LETTERS", Shortcuts.AltLetters));
-        await Blocker.AttachAsync(core, Owner.IsPrivate);
+        if (!expecting || !Owner.IsPrivate) await Blocker.AttachAsync(core, Owner.IsPrivate); // a pop-up in a private window: see OnNewWindow
     }
 
     /// <summary>Asks websites that have a dark version to match the theme.</summary>
@@ -227,7 +245,8 @@ public sealed class Tab : INotifyPropertyChanged
     public async void Go(string url, bool assumedHttps = false)
     {
         pending = url;
-        retryUrl = assumedHttps ? "http" + url[5..] : null;
+        // Never for a site that has worked over https before: then someone on the network may be blocking it on purpose.
+        retryUrl = assumedHttps && !App.Library.KnowsHttps(url) ? "http" + url[5..] : null;
         if (!Started) Title = Address.Pretty(url).Host;
         IsLoading = true;
         Notify();
@@ -324,14 +343,17 @@ public sealed class Tab : INotifyPropertyChanged
             if (Closed) return;
             var tab = Owner.NewTab(null, background, this);
             await tab.Ready;
-            if (!tab.Closed) e.NewWindow = tab.Core;
+            if (tab.Closed) return;
+            e.NewWindow = tab.Core;
+            if (Owner.IsPrivate) await Blocker.AttachAsync(tab.Core!, true); // the engine only honours this once the page has its window
         }
         catch (Exception x) { App.Log(x.ToString()); }
         finally { deferral.Complete(); }
     }
 
     /// <summary>Marks a tab that a page is about to fill.</summary>
-    public void ExpectPage() { Title = "Loading"; IsLoading = true; }
+    public void ExpectPage() { expecting = true; Title = "Loading"; IsLoading = true; }
+    bool expecting;
 
     DateTime behindClick;
     bool WantsBehind() => DateTime.UtcNow - behindClick < TimeSpan.FromSeconds(1) || GetAsyncKeyState(0x11) < 0 && GetAsyncKeyState(0x10) >= 0;

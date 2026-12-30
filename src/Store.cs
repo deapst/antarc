@@ -17,6 +17,7 @@ public static class Store
     };
 
     static readonly object Gate = new();
+    static readonly HashSet<string> unread = [];
 
     public static string PathOf(string name) => Path.Combine(Dir, name);
 
@@ -24,8 +25,19 @@ public static class Store
     {
         var path = PathOf(name);
         if (!File.Exists(path)) return new T();
-        try { return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json) ?? new T(); }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        string text;
+        for (var tries = 0; ; tries++)
+            try { text = File.ReadAllText(path); break; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // A backup or virus scanner may have it open for a moment. If it stays that way, leave the file alone.
+                if (tries < 20) { Thread.Sleep(50); continue; }
+                lock (Gate) unread.Add(name);
+                App.Log($"{name} could not be read, so it won't be changed until Antarc restarts: {e.Message}");
+                return new T();
+            }
+        try { return JsonSerializer.Deserialize<T>(text, Json) ?? new T(); }
+        catch (JsonException)
         {
             // Keep the unreadable file so nothing is lost when we next save.
             try { File.Copy(path, path + ".damaged", true); } catch { }
@@ -39,6 +51,7 @@ public static class Store
     {
         lock (Gate)
         {
+            if (unread.Contains(name)) throw new IOException($"{name} could not be read earlier.");
             Directory.CreateDirectory(Dir);
             var path = PathOf(name);
             File.WriteAllText(path + ".new", text);
@@ -90,6 +103,8 @@ public sealed class Settings
     {
         Current = Store.Read<Settings>("settings.json");
         Current.Glass ??= new();
+        Current.Home ??= new Settings().Home;
+        Current.Search ??= Address.DefaultSearch;
         if (Current.Search.Contains("%s") && Current.Search.StartsWith("http")) Address.SearchTemplate = Current.Search;
     }
 

@@ -98,18 +98,18 @@ public static partial class Address
     }
 
     /// <summary>Splits a page address into the parts the bar shows bright and dim.</summary>
-    public static (string Warning, string Host, string Path) Pretty(string url)
+    public static (string Warning, string Host, string Path) Pretty(string url, bool badCertificate = false)
     {
         if (url.StartsWith("chrome-extension://")) return ("", "uBlock Origin Lite", "");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https")) return ("", url, "");
         var host = u.Host.StartsWith("www.") ? u.Host[4..] : u.Host;
         if (!u.IsDefaultPort) host += ":" + u.Port;
         var rest = u.PathAndQuery == "/" ? "" : u.PathAndQuery;
-        return (u.Scheme == "http" && !u.IsLoopback ? "Not secure  " : "", host, rest);
+        return (badCertificate || u.Scheme == "http" && !u.IsLoopback ? "Not secure  " : "", host, rest);
     }
 
     [GeneratedRegex(@"^[A-Za-z]:[\\/]")] private static partial Regex DrivePath();
     [GeneratedRegex(@"^([A-Za-z][A-Za-z0-9+.\-]*):")] private static partial Regex Scheme();
     [GeneratedRegex(@"^\d{1,3}(\.\d{1,3}){3}$")] private static partial Regex Ipv4();
-    [GeneratedRegex(@":(\d{1,5})$")] private static partial Regex Port();
+    [GeneratedRegex(@":([0-9]{1,5})$")] private static partial Regex Port();
 }

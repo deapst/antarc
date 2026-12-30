@@ -33,6 +33,8 @@ public static class Program
             list.RemoveRange(data, 2);
         }
         if (page != null) list.Add(page);
+        // Made complete here, because a copy that is already running has a different current folder.
+        list = list.Select(a => !a.StartsWith('-') && File.Exists(a) ? Path.GetFullPath(a) : a).ToList();
 
         // One running copy per data folder: a second launch opens its page in the first.
         var id = "Antarc-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((Environment.UserName + Store.Dir).ToLowerInvariant())))[..16];

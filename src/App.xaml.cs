@@ -43,7 +43,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        DispatcherUnhandledException += (_, x) => { Log(x.Exception.ToString()); x.Handled = MainWindow?.IsLoaded == true; };
+        DispatcherUnhandledException += (_, x) => { Log(x.Exception.ToString()); x.Handled = Windows.OfType<BrowserWindow>().Any(w => w.IsLoaded); };
         Directory.CreateDirectory(Store.Dir);
         Settings.Load();
         Session.Load(Settings.Current.ReopenTabs);
@@ -122,6 +122,7 @@ public partial class App : Application
         if (NormalWindows.Any(w => w != window)) { TabsChanged(); return; }
         tabsChanged.Stop();
         Session.Save(quitting ?? [tabs], true, Settings.Current.ReopenTabs);
+        if (Settings.Current.ReopenTabs && Current.Windows.OfType<BrowserWindow>().Any(w => w != window)) Session.Keep(quitting ?? [tabs]);
     }
 
     /// <summary>Closes every window, and remembers them all rather than just the last one to go.</summary>
@@ -162,6 +163,10 @@ public partial class App : Application
     {
         SaveTabs();
         Session.Freeze();
+        // Still here a while later: another app, or you, stopped the shutdown.
+        var after = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        after.Tick += (_, _) => { after.Stop(); Session.Unfreeze(); TabsChanged(); };
+        after.Start();
         base.OnSessionEnding(e);
     }
 
@@ -172,10 +177,11 @@ public partial class App : Application
             {
                 using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await pipe.WaitForConnectionAsync();
-                var args = await JsonSerializer.DeserializeAsync<List<string>>(pipe);
-                if (args != null) _ = Dispatcher.BeginInvoke(() => Open(args));
+                using var slow = new CancellationTokenSource(TimeSpan.FromSeconds(5)); // nobody may keep the line busy
+                var args = await JsonSerializer.DeserializeAsync<List<string?>>(pipe, cancellationToken: slow.Token);
+                if (args != null) _ = Dispatcher.BeginInvoke(() => Open(args.OfType<string>().ToList()));
             }
-            catch (Exception e) when (e is IOException or JsonException) { await Task.Delay(200); }
+            catch (Exception e) when (e is IOException or JsonException or OperationCanceledException or UnauthorizedAccessException) { await Task.Delay(200); }
     }
 
     void WatchShortcuts()

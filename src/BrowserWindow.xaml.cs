@@ -72,6 +72,7 @@ public partial class BrowserWindow : Window
         Deactivated += (_, _) => CloseDrop();
         App.ThemeChanged += ApplyTheme;
         App.SettingsChanged += ApplySettings;
+        AddressFrame.SizeChanged += (_, _) => UpdateAddress();
         dropShadow = DropSheet.Effect;
         DropList.Opened += (_, _) => { BlankText.Opacity = 0; DressSheet(DropSheet, Border.BackgroundProperty); };
         DropList.Closed += (_, _) => BlankText.Opacity = 1;
@@ -296,9 +297,11 @@ public partial class BrowserWindow : Window
             active.IsActive = false;
             active.LastActive = DateTime.UtcNow;
             active.View.Visibility = Visibility.Hidden;
+            active.LeaveFullscreen();
             previous = active;
         }
         active = tab;
+        if (pageFullscreen != tab.IsFullscreen) PageFullscreen(tab, tab.IsFullscreen); // another page must never stay without its address
         tab.IsActive = true;
         tab.Wake();
         tab.SetLowMemory(false);
@@ -348,6 +351,7 @@ public partial class BrowserWindow : Window
 
     public void CloseTab(Tab tab, bool ask = true)
     {
+        if (tab.Closed) return; // its window has gone already
         var index = tabs.IndexOf(tab);
         if (index < 0) return;
         if (ask && tab.HasDownloads && !Confirm("A download from this tab is still running. Close the tab and cancel it?")) return;
@@ -466,10 +470,11 @@ public partial class BrowserWindow : Window
     void UpdateAddress()
     {
         if (active == null || Box.IsKeyboardFocused) return;
-        var url = active.Url == "about:blank" ? "" : active.Url;
+        var url = active.Url == "about:blank" && !active.Started ? "" : active.Url; // a page can write its own text on about:blank
         SetBox(url);
         Box.Opacity = 0;
-        var (warning, host, rest) = Address.Pretty(url);
+        var (warning, host, rest) = Address.Pretty(url, active.HasBadCertificate);
+        host = FitHost(warning, host);
         Shown.Inlines.Clear();
         if (warning.Length > 0) Shown.Inlines.Add(new Run(warning) { Foreground = (Brush)FindResource("Warn") });
         Shown.Inlines.Add(new Run(host));
@@ -478,11 +483,26 @@ public partial class BrowserWindow : Window
         Hint.Visibility = url.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>Cuts a long name at the start. The end says whose site it is, and "accounts.google.com.something.evil.com" is counting on you not seeing it.</summary>
+    string FitHost(string warning, string host)
+    {
+        if (AddressFrame.ActualWidth == 0) return host;
+        var room = AddressFrame.ActualWidth - 32 - (StarButton.Visibility == Visibility.Visible ? 33 : 0) - 14;
+        var probe = new TextBlock { FontSize = Shown.FontSize, FontFamily = Shown.FontFamily };
+        double Width(string s) { probe.Text = warning + s; probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); return probe.DesiredSize.Width; }
+        if (Width(host) <= room) return host;
+        var (low, high) = (1, host.Length); // the most characters from the end that fit
+        while (low < high) { var mid = (low + high + 1) / 2; if (Width("…" + host[^mid..]) <= room) low = mid; else high = mid - 1; }
+        return "…" + host[^low..];
+    }
+
     public void PageFullscreen(Tab tab, bool on)
     {
         if (tab != active && on) return;
         pageFullscreen = on;
         ApplyFullscreen();
+        // Said by Antarc, so a page can't quietly fill the screen with a fake browser or Windows sign-in.
+        if (on) Dispatcher.BeginInvoke(() => { if (pageFullscreen) Toast($"{Address.Pretty(tab.Url).Host} is full screen. Press Esc to leave."); }, DispatcherPriority.ApplicationIdle);
     }
 
     void ApplyFullscreen()
@@ -762,7 +782,7 @@ public partial class BrowserWindow : Window
 
     async Task RunAsync(string id)
     {
-        if (active is not { } tab) return;
+        if (active is not { Closed: false } tab) return;
         var core = tab.Core;
         switch (id)
         {
@@ -807,7 +827,7 @@ public partial class BrowserWindow : Window
             case "openPrivately": if (tab.Started) new BrowserWindow(true, [tab.Url]).Show(); break;
             case "closeWindow": Close(); break;
             case "reopenWindow": if (App.ClosedWindows.TryPop(out var urls)) new BrowserWindow(false, urls).Show(); else if (CanReopenLast) ReopenLast(); else Toast("No closed windows to reopen."); break;
-            case "fullscreen": fullscreen = !fullscreen; ApplyFullscreen(); break;
+            case "fullscreen": if (pageFullscreen) { tab.LeaveFullscreen(); break; } fullscreen = !fullscreen; ApplyFullscreen(); break;
             case "hideBar":
                 barHidden = !barHidden;
                 ApplyBar();
@@ -902,7 +922,15 @@ public partial class BrowserWindow : Window
         if (!Confirm(IsPrivate
                 ? "Clear this private session? You'll be signed out of sites open in private windows."
                 : "Clear all history, cookies, saved form entries and cached files?\n\nYou'll be signed out of websites. " + (Settings.Current.Bookmarks ? "Bookmarks, downloaded files and saved passwords stay." : "Downloaded files and saved passwords stay."))) return;
-        if (!IsPrivate) { App.Library.ClearHistory(); Session.Take(); App.OfferChanged(); }
+        foreach (var w in Application.Current.Windows.OfType<BrowserWindow>()) if (w.IsPrivate == IsPrivate) w.closedTabs.Clear();
+        if (!IsPrivate)
+        {
+            App.Library.ClearHistory();
+            App.ClosedWindows.Clear();
+            Session.Take();
+            App.OfferChanged();
+            foreach (var old in new[] { "history.json.damaged", "tabs.json.damaged" }) try { File.Delete(Store.PathOf(old)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
         if (core == null && active != null) { await active.Ready; core = active.Core; }
         if (core != null)
         {
@@ -991,7 +1019,7 @@ public partial class BrowserWindow : Window
     static void EditShortcuts()
     {
         if (!File.Exists(Store.PathOf("shortcuts.json"))) Store.WriteText("shortcuts.json", Shortcuts.DefaultFile());
-        Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { Store.PathOf("shortcuts.json") } });
+        Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { ArgumentList = { Store.PathOf("shortcuts.json") } });
     }
 
     public void ShortcutsChanged()

@@ -75,6 +75,11 @@ public static class Session
 
     /// <summary>Windows is shutting down: keep what was just saved, whatever closes next.</summary>
     public static void Freeze() => frozen = true;
+    /// <summary>The shutdown was called off.</summary>
+    public static void Unfreeze() => frozen = false;
+
+    /// <summary>The last normal window closed but Antarc runs on for a private one, so the next normal window can still bring these back.</summary>
+    public static void Keep(IEnumerable<SavedWindow> windows) => Waiting = Clean(windows);
 
     /// <summary>Drops anything that can't be opened again, and windows left with nothing.</summary>
     static List<SavedWindow> Clean(IEnumerable<SavedWindow?> windows)
